@@ -20,6 +20,7 @@ public final class ScreenService extends Service {
     private WindowManager windows;
     private LinearLayout panel;
     private TextView status;
+    private BoardView guide;
     private CornersView picker;
     private VisionTracker tracker;
     private int width, height;
@@ -83,12 +84,31 @@ public final class ScreenService extends Service {
     private void showPanel() {
         panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(14, 8, 14, 8);
-        panel.setBackgroundColor(0xf5221720);
+        panel.setPadding(dp(12), dp(8), dp(12), dp(6));
+        android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
+        background.setColor(0xff142334);
+        background.setCornerRadius(dp(16));
+        background.setStroke(dp(1), 0xff416780);
+        panel.setBackground(background);
+        TextView title = new TextView(this);
+        title.setText("VMC  ·  PANDUAN LANGKAH");
+        title.setTextColor(0xff82e8eb);
+        title.setTextSize(11);
+        title.setPadding(0, dp(4), 0, dp(5));
+        panel.addView(title);
         status = new TextView(this);
         status.setTextColor(0xffffffff);
-        status.setText("VMC · Geser panel lewat judul");
-        panel.addView(status);
+        status.setText("Ketuk Kalibrasi dari posisi awal");
+        status.setTextSize(14);
+        panel.addView(status, new LinearLayout.LayoutParams(dp(174), -2));
+        guide = new BoardView(this, square -> {});
+        if (flipped) guide.flip();
+        guide.setVisibility(View.GONE);
+        guide.setContentDescription("Diagram langkah yang disarankan");
+        LinearLayout.LayoutParams diagram = new LinearLayout.LayoutParams(dp(116), dp(116));
+        diagram.gravity = Gravity.CENTER_HORIZONTAL;
+        diagram.topMargin = dp(6);
+        panel.addView(guide, diagram);
         LinearLayout actions = new LinearLayout(this);
         Button setup = new Button(this);
         setup.setText("Kalibrasi");
@@ -103,7 +123,7 @@ public final class ScreenService extends Service {
         WindowManager.LayoutParams params = window(-2, -2, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         params.x = 12;
         params.y = 85;
-        status.setOnTouchListener(new View.OnTouchListener() {
+        title.setOnTouchListener(new View.OnTouchListener() {
             float x, y;
             int startX, startY;
             @Override public boolean onTouch(View view, MotionEvent event) {
@@ -124,6 +144,7 @@ public final class ScreenService extends Service {
     private void calibrate() {
         if (picker != null) return;
         status.setText("Siapkan posisi awal");
+        guide.setVisibility(View.GONE);
         background.post(this::closeTracker);
         panel.setVisibility(View.INVISIBLE);
         picker = new CornersView(this, corners -> {
@@ -141,7 +162,17 @@ public final class ScreenService extends Service {
                 Stockfish fish = null;
                 try {
                     fish = EngineSettings.open(this);
-                    tracker = new VisionTracker(fish, corners, flipped, white, 500, this::message);
+                    tracker = new VisionTracker(fish, corners, flipped, white, 500, new VisionTracker.Listener() {
+                        @Override public void show(String text) { message(text); }
+                        @Override public void move(String text, Position position, String recommendation) {
+                            main.post(() -> {
+                                if (status == null || picker != null) return;
+                                status.setText(text);
+                                guide.state(position, -1, recommendation);
+                                guide.setVisibility(View.VISIBLE);
+                            });
+                        }
+                    });
                 } catch (Exception e) {
                     if (fish != null) fish.close();
                     message("Kalibrasi gagal: " + e.getMessage());
@@ -189,7 +220,15 @@ public final class ScreenService extends Service {
         }
     }
 
-    private void message(String text) { main.post(() -> { if (status != null) status.setText(text); }); }
+    private int dp(int value) { return Math.round(getResources().getDisplayMetrics().density * value); }
+
+    private void message(String text) {
+        main.post(() -> {
+            if (status == null || picker != null) return;
+            status.setText(text);
+            guide.setVisibility(View.GONE);
+        });
+    }
 
     private void closeTracker() {
         if (tracker != null) { Replay.save(this, tracker.moves(), "Layar"); tracker.close(); }

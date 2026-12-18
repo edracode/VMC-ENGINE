@@ -38,8 +38,8 @@ jobs:
       - name: Verify signed APK and bundled engine
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/VMC-ENGINE-0.2.1-arm64.apk
-          apk=dist/VMC-ENGINE-0.2.1-arm64.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/VMC-ENGINE-0.2.2-arm64.apk
+          apk=dist/VMC-ENGINE-0.2.2-arm64.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
           python3 - "$apk" <<'PYCODE'
           import sys, zipfile

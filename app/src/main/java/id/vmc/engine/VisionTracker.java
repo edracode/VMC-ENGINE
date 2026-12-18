@@ -4,7 +4,10 @@ import android.graphics.*;
 import java.util.*;
 
 final class VisionTracker implements AutoCloseable {
-    interface Listener { void show(String message); }
+    interface Listener {
+        void show(String message);
+        default void move(String message, Position position, String recommendation) { show(message); }
+    }
     private static final int CELL = 24;
     private final Matrix transform = new Matrix();
     private final Bitmap sample = Bitmap.createBitmap(CELL * 8, CELL * 8, Bitmap.Config.ARGB_8888);
@@ -148,9 +151,11 @@ final class VisionTracker implements AutoCloseable {
                 return;
             }
             Stockfish.Line line = result.lines.get(1);
-            listener.show((current.white ? "PUTIH" : "HITAM") + "   "
-                    + result.best.substring(0, 2) + " → " + result.best.substring(2)
-                    + (line == null ? "" : "\n" + line.value() + "   ·   d" + line.depth));
+            int source = Position.square(result.best.substring(0, 2));
+            String instruction = "Pindahkan " + AnalysisText.piece(current.board[source])
+                    + " dari " + result.best.substring(0, 2) + " ke " + result.best.substring(2, 4);
+            if (result.best.length() == 5) instruction += ", promosi ke " + AnalysisText.piece(result.best.charAt(4));
+            listener.move(instruction + (line == null ? "" : "\n" + line.value()), current, result.best);
         } else {
             listener.show("Menunggu langkah lawan");
         }
