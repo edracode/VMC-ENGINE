@@ -29,8 +29,31 @@ jobs:
           cp /tmp/stockfish/src/stockfish app/src/main/jniLibs/arm64-v8a/libstockfish.so
           mkdir -p app/src/main/assets
           cp /tmp/stockfish/Copying.txt app/src/main/assets/Stockfish-GPL.txt
+      - name: Test position mapping and vision classifier
+        run: |
+          src=app/src/main/java/id/vmc/engine
+          javac -d /tmp/vmc-test "$src/Position.java" "$src/VisionModel.java" "$src/Stockfish.java" "$src/AnalysisText.java" tests/CoreTest.java
+          java -cp /tmp/vmc-test id.vmc.engine.CoreTest
       - run: gradle :app:assembleDebug
+      - name: Verify signed APK and bundled engine
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/VMC-ENGINE-0.2.0-arm64.apk
+          apk=dist/VMC-ENGINE-0.2.0-arm64.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          python3 - "$apk" <<'PYCODE'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              assert apk.testzip() is None
+              assert {'classes.dex', 'AndroidManifest.xml', 'assets/Stockfish-GPL.txt',
+                      'lib/arm64-v8a/libstockfish.so'} <= set(apk.namelist())
+              with apk.open('lib/arm64-v8a/libstockfish.so') as engine:
+                  header = engine.read(64)
+              assert header[:5] == b"\x7fELF\x02" and int.from_bytes(header[18:20], 'little') == 183
+          PYCODE
+          sha256sum "$apk"
       - uses: actions/upload-artifact@v4
         with:
           name: VMC-ENGINE-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: dist/*.apk
+          if-no-files-found: error

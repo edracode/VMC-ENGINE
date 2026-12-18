@@ -1,0 +1,223 @@
+package id.vmc.engine;
+
+import android.app.*;
+import android.content.*;
+import android.graphics.*;
+import android.hardware.display.*;
+import android.media.*;
+import android.media.projection.*;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+
+public final class ScreenService extends Service {
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Handler background;
+    private HandlerThread worker;
+    private MediaProjection projection;
+    private VirtualDisplay display;
+    private ImageReader reader;
+    private WindowManager windows;
+    private LinearLayout panel;
+    private TextView status;
+    private CornersView picker;
+    private VisionTracker tracker;
+    private int width, height;
+    private boolean white, flipped, active;
+    private long lastFrame;
+    private final MediaProjection.Callback projectionCallback = new MediaProjection.Callback() {
+        @Override public void onStop() { stopSelf(); }
+    };
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+
+    @Override public int onStartCommand(Intent intent, int flags, int id) {
+        if (intent == null || "stop".equals(intent.getAction())) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (active) return START_NOT_STICKY;
+        NotificationManager notices = getSystemService(NotificationManager.class);
+        notices.createNotificationChannel(new NotificationChannel("vision", "VMC Vision", NotificationManager.IMPORTANCE_LOW));
+        PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, ScreenService.class).setAction("stop"),
+                PendingIntent.FLAG_IMMUTABLE);
+        startForeground(19, new Notification.Builder(this, "vision").setSmallIcon(R.drawable.logo)
+                .setContentTitle("VMC Vision aktif").setContentText("Perekaman lokal untuk analisis catur")
+                .addAction(new Notification.Action.Builder(null, "Hentikan", stop).build()).setOngoing(true).build());
+        white = intent.getBooleanExtra("white", true);
+        flipped = intent.getBooleanExtra("flipped", false);
+        try {
+            worker = new HandlerThread("vmc-screen");
+            worker.start();
+            background = new Handler(worker.getLooper());
+            windows = getSystemService(WindowManager.class);
+            android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
+            windows.getDefaultDisplay().getRealMetrics(metrics);
+            width = metrics.widthPixels;
+            height = metrics.heightPixels;
+            float scale = Math.min(1, 1100f / Math.max(width, height));
+            int imageWidth = Math.round(width * scale), imageHeight = Math.round(height * scale);
+            Intent permission = intent.getParcelableExtra("permission");
+            projection = getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK, permission);
+            projection.registerCallback(projectionCallback, main);
+            reader = ImageReader.newInstance(imageWidth, imageHeight, PixelFormat.RGBA_8888, 2);
+            reader.setOnImageAvailableListener(this::consume, background);
+            display = projection.createVirtualDisplay("VMC", imageWidth, imageHeight, metrics.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
+            showPanel();
+            active = true;
+        } catch (RuntimeException error) {
+            Toast.makeText(this, "Perekaman gagal: " + error.getMessage(), Toast.LENGTH_LONG).show();
+            stopSelf();
+        }
+        return START_NOT_STICKY;
+    }
+
+    private WindowManager.LayoutParams window(int width, int height, int flags) {
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(width, height,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        return params;
+    }
+
+    private void showPanel() {
+        panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(14, 8, 14, 8);
+        panel.setBackgroundColor(0xf5221720);
+        status = new TextView(this);
+        status.setTextColor(0xffffffff);
+        status.setText("VMC · Geser panel lewat judul");
+        panel.addView(status);
+        LinearLayout actions = new LinearLayout(this);
+        Button setup = new Button(this);
+        setup.setText("Kalibrasi");
+        setup.setOnClickListener(view -> calibrate());
+        Button stop = new Button(this);
+        stop.setText("✕");
+        stop.setContentDescription("Hentikan perekaman");
+        stop.setOnClickListener(view -> stopSelf());
+        actions.addView(setup);
+        actions.addView(stop);
+        panel.addView(actions);
+        WindowManager.LayoutParams params = window(-2, -2, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        params.x = 12;
+        params.y = 85;
+        status.setOnTouchListener(new View.OnTouchListener() {
+            float x, y;
+            int startX, startY;
+            @Override public boolean onTouch(View view, MotionEvent event) {
+                if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                    x = event.getRawX(); y = event.getRawY();
+                    startX = params.x; startY = params.y;
+                } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
+                    params.x = Math.max(0, Math.min(width-panel.getWidth(), startX + (int)(event.getRawX()-x)));
+                    params.y = Math.max(0, Math.min(height-panel.getHeight(), startY + (int)(event.getRawY()-y)));
+                    windows.updateViewLayout(panel, params);
+                }
+                return true;
+            }
+        });
+        windows.addView(panel, params);
+    }
+
+    private void calibrate() {
+        if (picker != null) return;
+        status.setText("Siapkan posisi awal");
+        background.post(this::closeTracker);
+        panel.setVisibility(View.INVISIBLE);
+        picker = new CornersView(this, corners -> {
+            int[] origin = new int[2];
+            picker.getLocationOnScreen(origin);
+            for (int i = 0; i < 8; i += 2) {
+                corners[i] = (corners[i] + origin[0]) * reader.getWidth() / width;
+                corners[i+1] = (corners[i+1] + origin[1]) * reader.getHeight() / height;
+            }
+            windows.removeView(picker);
+            picker = null;
+            panel.setVisibility(View.VISIBLE);
+            status.setText("Menyiapkan Stockfish…");
+            background.postDelayed(() -> {
+                Stockfish fish = null;
+                try {
+                    fish = EngineSettings.open(this);
+                    tracker = new VisionTracker(fish, corners, flipped, white, 500, this::message);
+                } catch (Exception e) {
+                    if (fish != null) fish.close();
+                    message("Kalibrasi gagal: " + e.getMessage());
+                }
+            }, 380);
+        });
+        windows.addView(picker, window(-1, -1, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN));
+    }
+
+    private void consume(ImageReader source) {
+        Bitmap bitmap = null;
+        try (Image frame = source.acquireLatestImage()) {
+            long now = SystemClock.elapsedRealtime();
+            if (frame == null || tracker == null || now - lastFrame < 240) return;
+            lastFrame = now;
+            Image.Plane plane = frame.getPlanes()[0];
+            int width = frame.getWidth(), height = frame.getHeight();
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            java.nio.ByteBuffer sourcePixels = plane.getBuffer();
+            if (plane.getRowStride() == width * 4) {
+                bitmap.copyPixelsFromBuffer(sourcePixels);
+            } else {
+                java.nio.ByteBuffer packed = java.nio.ByteBuffer.allocate(width * height * 4);
+                for (int y = 0; y < height; y++) {
+                    int begin = y * plane.getRowStride();
+                    sourcePixels.limit(begin + width * 4);
+                    sourcePixels.position(begin);
+                    packed.put(sourcePixels);
+                }
+                packed.rewind();
+                bitmap.copyPixelsFromBuffer(packed);
+            }
+        } catch (RuntimeException failure) {
+            if (bitmap != null) bitmap.recycle();
+            return;
+        }
+        try {
+            tracker.frame(bitmap);
+        } catch (Exception e) {
+            closeTracker();
+            message("Analisis terhenti: " + e.getMessage());
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private void message(String text) { main.post(() -> { if (status != null) status.setText(text); }); }
+
+    private void closeTracker() {
+        if (tracker != null) { Replay.save(this, tracker.moves(), "Layar"); tracker.close(); }
+        tracker = null;
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        stopSelf();
+    }
+
+    @Override public void onDestroy() {
+        if (picker != null && picker.isAttachedToWindow()) windows.removeView(picker);
+        if (panel != null && panel.isAttachedToWindow()) windows.removeView(panel);
+        if (display != null) display.release();
+        if (projection != null) {
+            projection.unregisterCallback(projectionCallback);
+            projection.stop();
+        }
+        if (background != null) {
+            background.removeCallbacksAndMessages(null);
+            background.post(() -> {
+                if (reader != null) reader.close();
+                closeTracker();
+                worker.quitSafely();
+            });
+        }
+        status = null;
+        super.onDestroy();
+    }
+}
