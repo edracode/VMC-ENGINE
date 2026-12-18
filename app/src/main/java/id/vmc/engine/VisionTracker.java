@@ -1,7 +1,7 @@
 package id.vmc.engine;
 
 import android.graphics.*;
-import java.util.Collections;
+import java.util.*;
 
 final class VisionTracker implements AutoCloseable {
     interface Listener { void show(String message); }
@@ -20,7 +20,11 @@ final class VisionTracker implements AutoCloseable {
     private String history = "", pending;
     private long since;
     String moves() { return history; }
-    private int confirmations;
+    private boolean stale;
+    private boolean needsRecommendation;
+    private long lastRecovery;
+    private float[][] previousFrame;
+    private boolean stableFrame;
 
     VisionTracker(Stockfish fish, float[] corners, boolean flipped, boolean assistWhite, int time,
                   Listener listener) {
@@ -37,33 +41,112 @@ final class VisionTracker implements AutoCloseable {
 
     void frame(Bitmap bitmap) throws Exception {
         float[][] detected = features(bitmap);
+        long now = android.os.SystemClock.elapsedRealtime();
+        stableFrame = previousFrame != null && frameDelta(previousFrame, detected) < .012f;
+        previousFrame = detected;
         if (model == null) {
+            if (!stableFrame) return;
             current = fish.position("");
-            model = new VisionModel(detected, new Position(Position.START, Collections.emptyList()).board);
+            if (!looksLikeStart(detected, current.board)) {
+                listener.show("Susun posisi awal dan kalibrasi empat sudut papan.");
+                return;
+            }
+            model = new VisionModel(detected, current.board);
             recommend();
             return;
         }
-        String move = model.match(detected, current);
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (move == null || !move.equals(pending) || now - since > 3500) {
-            pending = move;
-            since = now;
-            confirmations = 1;
+
+        float[][] distances = model.distances(detected);
+        int mismatch = VisionModel.mismatch(distances, current.board);
+        String move = model.match(distances, current);
+        if (!stableFrame || mismatch >= 2 || move != null) {
+            if (!stale) listener.show("Menyinkronkan papan…");
+            stale = true;
+        }
+        if (!stableFrame) return;
+        if (move == null && mismatch >= 2 && now - lastRecovery >= 750) {
+            lastRecovery = now;
+            move = recover(distances);
+        }
+        if (move == null) {
+            pending = null;
+            if (mismatch >= 2) {
+                listener.show("Posisi belum cocok. Jika tetap muncul, mulai partai baru dan kalibrasi ulang.");
+            } else if (stale || needsRecommendation) {
+                recommend();
+            }
             return;
         }
-        if (++confirmations < 2 || now - since < 150) return;
-        String next = history.isEmpty() ? move : history + " " + move;
-        current = fish.position(next);
-        history = next;
+        if (!move.equals(pending) && !move.contains(" ")) {
+            pending = move;
+            since = now;
+            return;
+        }
+        if (!move.contains(" ") && now - since < 150) return;
+        history = append(history, move);
+        current = fish.position(history);
         pending = null;
-        recommend();
+        needsRecommendation = true;
+    }
+
+    private String recover(float[][] distances) throws Exception {
+        List<String> first = new ArrayList<>(current.legal);
+        first.sort(Comparator.comparingDouble(move -> VisionModel.cost(distances, current.after(move))));
+        String best = null;
+        float score = VisionModel.cost(distances, current.board), second = Float.MAX_VALUE;
+        for (String move : first.subList(0, Math.min(5, first.size()))) {
+            Position intermediate = fish.position(append(history, move));
+            for (String reply : intermediate.legal) {
+                char[] board = intermediate.after(reply);
+                if (VisionModel.mismatch(distances, board) > 1) continue;
+                float candidate = VisionModel.cost(distances, board);
+                if (candidate < score) {
+                    second = score;
+                    score = candidate;
+                    best = move + " " + reply;
+                } else {
+                    second = Math.min(second, candidate);
+                }
+            }
+        }
+        fish.position(history);
+        return second - score >= .012f ? best : null;
+    }
+
+    private static String append(String history, String move) {
+        return history.isEmpty() ? move : history + " " + move;
+    }
+
+    private static float frameDelta(float[][] before, float[][] after) {
+        float sum = 0;
+        for (int i = 0; i < before.length; i++) {
+            for (int j = 0; j < before[i].length; j++) sum += Math.abs(before[i][j] - after[i][j]);
+        }
+        return sum / (before.length * before[0].length);
+    }
+
+    private static boolean looksLikeStart(float[][] features, char[] board) {
+        int occupied = 0, empty = 0;
+        for (int square = 0; square < 64; square++) {
+            float contrast = 0;
+            for (int j = 0; j < features[square].length; j += 2) contrast += features[square][j];
+            if (board[square] != 0 && contrast >= 4) occupied++;
+            if (board[square] == 0 && contrast < 4) empty++;
+        }
+        return occupied >= 30 && empty >= 30;
     }
 
     private void recommend() throws Exception {
+        stale = false;
+        needsRecommendation = false;
         if (current.legal.isEmpty()) {
             listener.show("Partai selesai");
         } else if (current.white == assistWhite) {
             Stockfish.Analysis result = fish.analyze(time, 1);
+            if (result.best == null || !current.legal.contains(result.best)) {
+                listener.show("Saran belum tersedia untuk posisi ini.");
+                return;
+            }
             Stockfish.Line line = result.lines.get(1);
             listener.show((current.white ? "PUTIH" : "HITAM") + "   "
                     + result.best.substring(0, 2) + " → " + result.best.substring(2)
@@ -87,9 +170,9 @@ final class VisionTracker implements AutoCloseable {
             for (int j = 4; j <= 18; j += 2) {
                 for (int k = 4; k <= 18; k += 2) {
                     int color = pixel(x + k, y + j);
-                    float delta = 0;
-                    for (int bg : corners) delta += difference(color, bg);
-                    float mask = Math.min(1, Math.max(0, (delta / 4 - 0.065f) * 4));
+                    float delta = 1;
+                    for (int bg : corners) delta = Math.min(delta, difference(color, bg));
+                    float mask = Math.min(1, Math.max(0, (delta - 0.055f) * 4));
                     v[index++] = mask;
                     v[index++] = mask * (Color.red(color) + Color.green(color)
                             + Color.blue(color)) / 765f;

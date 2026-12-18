@@ -36,33 +36,38 @@ final class VisionModel {
     }
 
     String match(float[][] features, Position position) {
-        float[][] distances = distances(features);
+        return match(distances(features), position);
+    }
+
+    String match(float[][] distances, Position position) {
         float unchanged = cost(distances, position.board);
-        float best = unchanged, runnerUp = Float.MAX_VALUE;
+        float best = unchanged, second = Float.MAX_VALUE;
         String winner = null;
         for (String move : position.legal) {
             float candidate = cost(distances, position.after(move));
             if (candidate < best) {
-                runnerUp = best;
+                second = best;
                 best = candidate;
                 winner = move;
             } else {
-                runnerUp = Math.min(runnerUp, candidate);
+                second = Math.min(second, candidate);
             }
         }
-        if (winner == null || unchanged - best < 0.013f || runnerUp - best < 0.006f) return null;
-        char[] candidate = position.after(winner);
-        for (int square = 0; square < 64; square++) {
-            if (candidate[square] == position.board[square]) continue;
-            float selected = distances[square][index(candidate[square])];
-            for (float alternative : distances[square]) {
-                if (selected > alternative + 0.018f) return null;
-            }
-        }
-        return winner;
+        if (winner == null || unchanged - best < .013f || second - best < .006f) return null;
+        return mismatch(distances, position.after(winner)) <= 1 ? winner : null;
     }
 
-    private static float cost(float[][] distances, char[] pieces) {
+    static int mismatch(float[][] distances, char[] board) {
+        int count = 0;
+        for (int i = 0; i < 64; i++) {
+            float lowest = Float.MAX_VALUE;
+            for (float value : distances[i]) lowest = Math.min(lowest, value);
+            if (distances[i][index(board[i])] - lowest > .018f) count++;
+        }
+        return count;
+    }
+
+    static float cost(float[][] distances, char[] pieces) {
         float sum = 0;
         for (int i = 0; i < 64; i++) sum += distances[i][index(pieces[i])];
         return sum;
