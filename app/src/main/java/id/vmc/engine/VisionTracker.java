@@ -61,7 +61,7 @@ final class VisionTracker implements AutoCloseable {
 
         float[][] distances = model.distances(detected);
         int mismatch = VisionModel.mismatch(distances, current.board);
-        String move = model.match(distances, current);
+        String move = model.matchDistances(distances, current);
         if (!stableFrame || mismatch >= 2 || move != null) {
             if (!stale) listener.show("Menyinkronkan papan…");
             stale = true;

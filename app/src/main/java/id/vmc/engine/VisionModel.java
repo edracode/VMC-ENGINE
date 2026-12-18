@@ -36,10 +36,10 @@ final class VisionModel {
     }
 
     String match(float[][] features, Position position) {
-        return match(distances(features), position);
+        return matchDistances(distances(features), position);
     }
 
-    String match(float[][] distances, Position position) {
+    String matchDistances(float[][] distances, Position position) {
         float unchanged = cost(distances, position.board);
         float best = unchanged, second = Float.MAX_VALUE;
         String winner = null;
