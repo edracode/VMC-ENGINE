@@ -39,7 +39,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(0xff131219);
+        page.setBackgroundColor(0xff091525);
         page.setOnApplyWindowInsetsListener((view, insets) -> {
             view.setPadding(dp(14), insets.getSystemWindowInsetTop() + dp(8), dp(14),
                     insets.getSystemWindowInsetBottom() + dp(18));
@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
         logo.setImageResource(R.drawable.logo);
         header.addView(logo, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView name = label("VMC ENGINE", 25);
-        name.setTextColor(0xffff6385);
+        name.setTextColor(0xff88f2de);
         header.addView(name);
         page.addView(header);
         opening = label("Posisi awal", 15);
@@ -111,11 +111,20 @@ public final class MainActivity extends Activity {
         button.setAllCaps(false);
         button.setText(title);
         button.setTextSize(12);
+        boolean capture = title.equals("Layar");
+        button.setTextColor(capture ? 0xff062625 : 0xffe1edf9);
+        android.graphics.drawable.GradientDrawable surface = new android.graphics.drawable.GradientDrawable();
+        surface.setColor(capture ? 0xff7debd6 : 0xff192d45);
+        surface.setCornerRadius(dp(12));
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x335abcae), surface, null));
         button.setMinWidth(0);
         button.setPadding(dp(2), 0, dp(2), 0);
         button.setContentDescription(description);
         button.setOnClickListener(view -> action.run());
-        row.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams chip = new LinearLayout.LayoutParams(0, dp(46), 1);
+        chip.setMargins(dp(3), dp(4), dp(3), dp(4));
+        row.addView(button, chip);
         operations.add(button);
     }
 
@@ -319,16 +328,16 @@ public final class MainActivity extends Activity {
         LinearLayout options = new LinearLayout(this);
         options.setOrientation(LinearLayout.VERTICAL);
         options.setPadding(dp(16), 0, dp(16), 0);
-        TextView guide = label("Untuk latihan, lawan bot, atau sesi dengan izin engine. Mulai dari posisi awal. Jaga sudut papan tetap dan pastikan panel berada di luar papan.", 14);
+        TextView guide = label("Untuk latihan, lawan bot, atau sesi dengan izin engine. Mulai dari posisi awal. Mode layar mengikuti warna bidak di bawah. Jaga sudut papan tetap dan pastikan panel berada di luar papan.", 14);
         options.addView(guide);
         CheckBox side = new CheckBox(this);
         side.setText("Beri saran untuk Putih");
         side.setChecked(assistWhite);
-        options.addView(side);
+        if (camera) options.addView(side);
         CheckBox orientation = new CheckBox(this);
         orientation.setText("Papan menampilkan Hitam di bawah");
         orientation.setChecked(blackBelow);
-        options.addView(orientation);
+        if (camera) options.addView(orientation);
         new AlertDialog.Builder(this).setTitle(camera ? "VMC Optical" : "VMC Vision").setView(options)
                 .setNegativeButton("Batal", null).setPositiveButton("Mulai", (dialog, id) -> {
                     assistWhite = side.isChecked();

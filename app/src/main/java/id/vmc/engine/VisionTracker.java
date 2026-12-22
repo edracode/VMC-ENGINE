@@ -6,6 +6,7 @@ import java.util.*;
 final class VisionTracker implements AutoCloseable {
     interface Listener {
         void show(String message);
+        default void calibrated(boolean blackBelow) {}
         default void move(String message, Position position, String recommendation) { show(message); }
     }
     private static final int CELL = 24;
@@ -14,8 +15,9 @@ final class VisionTracker implements AutoCloseable {
     private final int[] pixels = new int[CELL * CELL * 64];
     private final Canvas canvas = new Canvas(sample);
     private final Listener listener;
-    private final boolean flipped;
-    private final boolean assistWhite;
+    private boolean flipped;
+    private final boolean automatic;
+    private boolean assistWhite;
     private final int time;
     private final Stockfish fish;
     private Position current;
@@ -31,6 +33,11 @@ final class VisionTracker implements AutoCloseable {
 
     VisionTracker(Stockfish fish, float[] corners, boolean flipped, boolean assistWhite, int time,
                   Listener listener) {
+        this(fish, corners, flipped, assistWhite, false, time, listener);
+    }
+    VisionTracker(Stockfish fish, float[] corners, boolean flipped, boolean assistWhite, boolean automatic,
+                  int time, Listener listener) {
+        this.automatic = automatic;
         this.fish = fish;
         this.flipped = flipped;
         this.assistWhite = assistWhite;
@@ -43,23 +50,37 @@ final class VisionTracker implements AutoCloseable {
     }
 
     void frame(Bitmap bitmap) throws Exception {
-        float[][] detected = features(bitmap);
+        float[][] raw = features(bitmap);
         long now = android.os.SystemClock.elapsedRealtime();
-        stableFrame = previousFrame != null && frameDelta(previousFrame, detected) < .012f;
-        previousFrame = detected;
+        stableFrame = previousFrame != null && frameDelta(previousFrame, raw) < .012f;
+        previousFrame = raw;
         if (model == null) {
             if (!stableFrame) return;
-            current = fish.position("");
-            if (!looksLikeStart(detected, current.board)) {
-                listener.show("Susun posisi awal dan kalibrasi empat sudut papan.");
+            if (automatic) {
+                float difference = brightness(raw, 48) - brightness(raw, 0);
+                if (!Float.isFinite(difference) || Math.abs(difference) < .12f) {
+                    listener.show("Warna belum terbaca. Pilih Putih atau Hitam pada panel.");
+                    return;
+                }
+                flipped = difference < 0;
+                assistWhite = !flipped;
+            }
+            Position start = fish.position("");
+            float[][] detected = orient(raw);
+            String opening = opening(detected, start);
+            if (opening == null) {
+                listener.show("Kalibrasi dari posisi awal atau setelah satu langkah Putih.");
                 return;
             }
+            current = opening.isEmpty() ? start : fish.position(opening);
+            history = opening;
             model = new VisionModel(detected, current.board);
+            listener.calibrated(flipped);
             recommend();
             return;
         }
 
-        float[][] distances = model.distances(detected);
+        float[][] distances = model.distances(orient(raw));
         int mismatch = VisionModel.mismatch(distances, current.board);
         String move = model.matchDistances(distances, current);
         if (!stableFrame || mismatch >= 2 || move != null) {
@@ -128,15 +149,43 @@ final class VisionTracker implements AutoCloseable {
         return sum / (before.length * before[0].length);
     }
 
-    private static boolean looksLikeStart(float[][] features, char[] board) {
-        int occupied = 0, empty = 0;
-        for (int square = 0; square < 64; square++) {
-            float contrast = 0;
-            for (int j = 0; j < features[square].length; j += 2) contrast += features[square][j];
-            if (board[square] != 0 && contrast >= 4) occupied++;
-            if (board[square] == 0 && contrast < 4) empty++;
+    private float[][] orient(float[][] raw) {
+        if (!flipped) return raw;
+        float[][] result = new float[64][];
+        for (int i = 0; i < 64; i++) result[i] = raw[63-i];
+        return result;
+    }
+
+    private static float brightness(float[][] frame, int edge) {
+        float mask = 0, light = 0;
+        for (int i = edge; i < edge + 16; i++) {
+            for (int j = 0; j < frame[i].length; j += 2) {
+                if (frame[i][j] < .55f) continue;
+                mask += frame[i][j];
+                light += frame[i][j+1];
+            }
         }
-        return occupied >= 30 && empty >= 30;
+        return mask > 30 ? light / mask : Float.NaN;
+    }
+
+    private static boolean matches(float[][] frame, char[] board) {
+        for (int i = 0; i < 64; i++) {
+            float mask = 0;
+            for (int j = 0; j < frame[i].length; j += 2) mask += frame[i][j];
+            if ((mask >= 4) != (board[i] != 0)) return false;
+        }
+        return true;
+    }
+
+    private static String opening(float[][] frame, Position start) {
+        if (matches(frame, start.board)) return "";
+        String found = null;
+        for (String move : start.legal) {
+            if (!matches(frame, start.after(move))) continue;
+            if (found != null) return null;
+            found = move;
+        }
+        return found;
     }
 
     private void recommend() throws Exception {
@@ -168,7 +217,7 @@ final class VisionTracker implements AutoCloseable {
         float[][] vector = new float[64][128];
         for (int i = 0; i < 64; i++) {
             int x = (i % 8) * CELL, y = (i / 8) * CELL;
-            float[] v = vector[flipped ? 63 - i : i];
+            float[] v = vector[i];
             int[] corners = {pixel(x + 1,y + 1), pixel(x + 22,y + 1),
                     pixel(x + 1,y + 22), pixel(x + 22,y + 22)};
             int index = 0;

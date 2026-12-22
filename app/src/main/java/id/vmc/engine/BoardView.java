@@ -28,7 +28,8 @@ final class BoardView extends View {
         invalidate();
     }
 
-    void flip() { flipped = !flipped; invalidate(); }
+    void flip() { setFlipped(!flipped); }
+    void setFlipped(boolean value) { flipped = value; invalidate(); }
 
     @Override protected void onMeasure(int width, int height) {
         int size = MeasureSpec.getSize(width);
@@ -42,7 +43,7 @@ final class BoardView extends View {
             int square = flipped ? 63 - i : i;
             float x = (i % 8) * cell, y = (i / 8) * cell;
             area.set(x, y, x + cell, y + cell);
-            paint.setColor((i % 8 + i / 8) % 2 == 0 ? 0xffe9dbd8 : 0xff855263);
+            paint.setColor((i % 8 + i / 8) % 2 == 0 ? 0xffdceaf4 : 0xff547393);
             if (square == selected) paint.setColor(0xffe5ab53);
             canvas.drawRect(area, paint);
             paint.setColor(0xff40303a);
@@ -86,7 +87,7 @@ final class BoardView extends View {
         float length = (float)Math.hypot(endX-x, endY-y);
         float dx = (endX-x)/length, dy = (endY-y)/length;
         float neckX = endX-dx*cell*.31f, neckY = endY-dy*cell*.31f;
-        paint.setColor(0xd800954f);
+        paint.setColor(0xf0007257);
         paint.setStrokeWidth(cell*.13f);
         paint.setStrokeCap(Paint.Cap.ROUND);
         canvas.drawLine(x,y,neckX,neckY,paint);

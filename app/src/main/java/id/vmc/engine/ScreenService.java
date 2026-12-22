@@ -24,7 +24,9 @@ public final class ScreenService extends Service {
     private CornersView picker;
     private VisionTracker tracker;
     private int width, height;
-    private boolean white, flipped, active;
+    private boolean active;
+    private int sideMode;
+    private TextView panelTitle;
     private long lastFrame;
     private final MediaProjection.Callback projectionCallback = new MediaProjection.Callback() {
         @Override public void onStop() { stopSelf(); }
@@ -45,8 +47,6 @@ public final class ScreenService extends Service {
         startForeground(19, new Notification.Builder(this, "vision").setSmallIcon(R.drawable.logo)
                 .setContentTitle("VMC Vision aktif").setContentText("Perekaman lokal untuk analisis catur")
                 .addAction(new Notification.Action.Builder(null, "Hentikan", stop).build()).setOngoing(true).build());
-        white = intent.getBooleanExtra("white", true);
-        flipped = intent.getBooleanExtra("flipped", false);
         try {
             worker = new HandlerThread("vmc-screen");
             worker.start();
@@ -86,12 +86,13 @@ public final class ScreenService extends Service {
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(12), dp(8), dp(12), dp(6));
         android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
-        background.setColor(0xff142334);
+        background.setColor(0xff0e1d31);
         background.setCornerRadius(dp(16));
-        background.setStroke(dp(1), 0xff416780);
+        background.setStroke(dp(1), 0xff294965);
         panel.setBackground(background);
         TextView title = new TextView(this);
-        title.setText("VMC  ·  PANDUAN LANGKAH");
+        panelTitle = title;
+        title.setText("VMC  ·  WARNA OTOMATIS");
         title.setTextColor(0xff82e8eb);
         title.setTextSize(11);
         title.setPadding(0, dp(4), 0, dp(5));
@@ -102,7 +103,6 @@ public final class ScreenService extends Service {
         status.setTextSize(14);
         panel.addView(status, new LinearLayout.LayoutParams(dp(174), -2));
         guide = new BoardView(this, square -> {});
-        if (flipped) guide.flip();
         guide.setVisibility(View.GONE);
         guide.setContentDescription("Diagram langkah yang disarankan");
         LinearLayout.LayoutParams diagram = new LinearLayout.LayoutParams(dp(116), dp(116));
@@ -117,7 +117,22 @@ public final class ScreenService extends Service {
         stop.setText("✕");
         stop.setContentDescription("Hentikan perekaman");
         stop.setOnClickListener(view -> stopSelf());
+        Button side = new Button(this);
+        side.setText("Auto");
+        side.setContentDescription("Ganti warna bantuan");
+        side.setOnClickListener(view -> {
+            sideMode = (sideMode + 1) % 3;
+            side.setText(new String[]{"Auto", "Putih", "Hitam"}[sideMode]);
+            panelTitle.setText("VMC  ·  " + side.getText());
+            guide.setVisibility(View.GONE);
+            status.setText("Ketuk Kalibrasi untuk menerapkan warna.");
+            background.post(this::closeTracker);
+        });
+        styleControl(setup, true);
+        styleControl(side, false);
+        styleControl(stop, false);
         actions.addView(setup);
+        actions.addView(side);
         actions.addView(stop);
         panel.addView(actions);
         WindowManager.LayoutParams params = window(-2, -2, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
@@ -141,6 +156,23 @@ public final class ScreenService extends Service {
         windows.addView(panel, params);
     }
 
+    private void styleControl(Button button, boolean primary) {
+        button.setAllCaps(false);
+        button.setTextSize(11);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(dp(6), 0, dp(6), 0);
+        button.setTextColor(primary ? 0xff092621 : 0xffe4eef9);
+        android.graphics.drawable.GradientDrawable surface = new android.graphics.drawable.GradientDrawable();
+        surface.setColor(primary ? 0xff7debd6 : 0xff1c314a);
+        surface.setCornerRadius(dp(9));
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x4466b7a8), surface, null));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, dp(44));
+        size.setMarginEnd(dp(4));
+        button.setLayoutParams(size);
+    }
+
     private void calibrate() {
         if (picker != null) return;
         status.setText("Siapkan posisi awal");
@@ -157,13 +189,21 @@ public final class ScreenService extends Service {
             windows.removeView(picker);
             picker = null;
             panel.setVisibility(View.VISIBLE);
-            status.setText("Menyiapkan Stockfish…");
+            status.setText("Membaca papan…");
+            final int chosen = sideMode;
             background.postDelayed(() -> {
                 Stockfish fish = null;
                 try {
                     fish = EngineSettings.open(this);
-                    tracker = new VisionTracker(fish, corners, flipped, white, 500, new VisionTracker.Listener() {
+                    tracker = new VisionTracker(fish, corners, chosen == 2, chosen != 2, chosen == 0, 500, new VisionTracker.Listener() {
                         @Override public void show(String text) { message(text); }
+                        @Override public void calibrated(boolean blackBelow) {
+                            main.post(() -> {
+                                if (status == null || picker != null) return;
+                                guide.setFlipped(blackBelow);
+                                panelTitle.setText("VMC  ·  " + (blackBelow ? "ANDA HITAM" : "ANDA PUTIH"));
+                            });
+                        }
                         @Override public void move(String text, Position position, String recommendation) {
                             main.post(() -> {
                                 if (status == null || picker != null) return;
