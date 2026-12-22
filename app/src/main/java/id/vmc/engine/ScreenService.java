@@ -126,7 +126,7 @@ public final class ScreenService extends Service {
             panelTitle.setText("VMC  ·  " + side.getText());
             guide.setVisibility(View.GONE);
             status.setText("Ketuk Kalibrasi untuk menerapkan warna.");
-            background.post(this::closeTracker);
+            this.background.post(this::closeTracker);
         });
         styleControl(setup, true);
         styleControl(side, false);
