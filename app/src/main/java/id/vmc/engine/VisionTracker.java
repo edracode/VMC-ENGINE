@@ -113,6 +113,7 @@ final class VisionTracker implements AutoCloseable {
         String move = unchanged ? null : model.matchDistances(distances, current);
         if (!unchanged && move == null && verifiedFrame != null) {
             move = model.matchChanges(verifiedFrame, detected, distances, current);
+            if (move == null) move = model.matchQuietMove(verifiedFrame, detected, current);
         }
         if (unchanged) mismatch = 0;
         boolean unresolved = !unchanged && (mismatch >= 2

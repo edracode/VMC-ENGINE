@@ -31,6 +31,18 @@ public class CoreTest {
         Position promotion = new Position("4k3/P7/8/8/8/8/8/4K3 w - - 0 1",Collections.emptyList());
         check(promotion.after("a7a8n")[0] == 'N',"underpromotion");
         check(AnalysisText.opening("d2d4 d7d5 c2c4 d5c4").contains("D20"), "longest opening prefix");
+        Position berlin = new Position("r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
+                Arrays.asList("g8f6", "g8e7", "g8h6"));
+        float[][] before = new float[64][16], after = new float[64][16];
+        char[] next = berlin.after("g8f6");
+        for (int i = 0; i < 64; i++) {
+            for (int j = 0; j < 16; j += 2) {
+                if (berlin.board[i] != 0) before[i][j] = .8f;
+                if (next[i] != 0) after[i][j] = i == Position.square("f6") ? .50f : .8f;
+            }
+        }
+        check("g8f6".equals(model.matchQuietMove(before, after, berlin)), "highlighted Berlin move");
+        check(model.matchQuietMove(before, before, berlin) == null, "unchanged frame is not a move");
         System.out.println("Core tests passed");
     }
 }

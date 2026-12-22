@@ -94,6 +94,40 @@ final class VisionModel {
         return winner;
     }
 
+    String matchQuietMove(float[][] before, float[][] after, Position position) {
+        String winner = null;
+        for (String move : position.legal) {
+            if (move.length() != 4) continue;
+            int from = Position.square(move.substring(0, 2));
+            int to = Position.square(move.substring(2));
+            if (position.board[to] != 0) continue;
+            char[] next = position.after(move);
+            int changed = 0;
+            for (int i = 0; i < 64; i++) if (next[i] != position.board[i]) changed++;
+            if (changed != 2) continue;
+            if (mass(before[from]) - mass(after[from]) < 2.8f
+                    || mass(after[to]) - mass(before[to]) < 2.8f
+                    || mass(after[from]) > 2.6f) continue;
+            boolean extra = false;
+            for (int i = 0; i < 64; i++) {
+                if (i != from && i != to && Math.abs(mass(before[i]) - mass(after[i])) > 3.2f) {
+                    extra = true;
+                    break;
+                }
+            }
+            if (extra) continue;
+            if (winner != null) return null;
+            winner = move;
+        }
+        return winner;
+    }
+
+    private static float mass(float[] features) {
+        float sum = 0;
+        for (int j = 0; j < features.length; j += 2) sum += features[j];
+        return sum;
+    }
+
     static int mismatch(float[][] distances, char[] board) {
         int count = 0;
         for (int i = 0; i < 64; i++) {
