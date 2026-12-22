@@ -33,6 +33,7 @@ public final class ScreenService extends Service {
     private WindowManager.LayoutParams panelParams;
     private Bitmap cachedFrame;
     private long readingSince;
+    private boolean captureDelayed;
     private volatile boolean picking;
     private float[] pendingCorners;
     private String boardKey() { return "boardCorners." + width + "x" + height; }
@@ -296,7 +297,7 @@ public final class ScreenService extends Service {
             if (oldGeneration != scanGeneration) { picking = false; return; }
             picking = false;
             readingSince = SystemClock.elapsedRealtime();
-            if (cachedFrame != null) { cachedFrame.recycle(); cachedFrame = null; }
+            captureDelayed = false;
             if (tracker != null && tracker.hasPosition()) {
                 try {
                     tracker.reframe(corners);
@@ -314,8 +315,7 @@ public final class ScreenService extends Service {
                     fish = EngineSettings.open(this);
                     if (generation != scanGeneration) { fish.close(); return; }
                     readingSince = SystemClock.elapsedRealtime();
-                    if (cachedFrame != null) { cachedFrame.recycle(); cachedFrame = null; }
-                    tracker = new VisionTracker(fish, corners, chosen == 2, chosen != 2, chosen == 0, EngineSettings.thinkTime(this, true), new VisionTracker.Listener() {
+                            tracker = new VisionTracker(fish, corners, chosen == 2, chosen != 2, chosen == 0, EngineSettings.thinkTime(this, true), new VisionTracker.Listener() {
                         @Override public void show(String text) { message(text, generation); }
                         @Override public void calibrated(boolean blackBelow) {
                             main.post(() -> {
@@ -357,10 +357,9 @@ public final class ScreenService extends Service {
     }
 
     private void consume(ImageReader source) {
-        if (picking) return;
         Bitmap bitmap = null;
         try (Image frame = source.acquireLatestImage()) {
-            if (frame != null && tracker != null && !picking) {
+            if (frame != null && !picking) {
                 Image.Plane plane = frame.getPlanes()[0];
                 int width = frame.getWidth(), height = frame.getHeight();
                 bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
@@ -391,9 +390,9 @@ public final class ScreenService extends Service {
         }
         if (tracker == null || picking) return;
         if (cachedFrame == null) {
-            if (SystemClock.elapsedRealtime() - readingSince > 3500) {
-                closeTracker();
-                message("Belum ada gambar layar. Ketuk Kalibrasi untuk mencoba lagi.", scanGeneration);
+            if (!captureDelayed && SystemClock.elapsedRealtime() - readingSince > 3500) {
+                captureDelayed = true;
+                message("Menunggu gambar dari Android… Pemindaian tetap aktif.", scanGeneration);
             }
             return;
         }
@@ -427,7 +426,6 @@ public final class ScreenService extends Service {
 
     private void closeTracker() {
         pendingCorners = null;
-        if (cachedFrame != null) { cachedFrame.recycle(); cachedFrame = null; }
         if (tracker != null) { Replay.save(this, tracker.moves(), "Layar"); tracker.close(); }
         tracker = null;
     }
@@ -449,6 +447,7 @@ public final class ScreenService extends Service {
             background.removeCallbacksAndMessages(null);
             background.post(() -> {
                 if (reader != null) reader.close();
+                if (cachedFrame != null) { cachedFrame.recycle(); cachedFrame = null; }
                 closeTracker();
                 worker.quitSafely();
             });
