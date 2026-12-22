@@ -33,6 +33,9 @@ public final class ScreenService extends Service {
     private WindowManager.LayoutParams panelParams;
     private Bitmap cachedFrame;
     private long readingSince;
+    private volatile boolean picking;
+    private float[] pendingCorners;
+    private String boardKey() { return "boardCorners." + width + "x" + height; }
     private volatile int scanGeneration;
     private final Runnable scan = new Runnable() {
         @Override public void run() {
@@ -79,6 +82,7 @@ public final class ScreenService extends Service {
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
             showPanel();
             active = true;
+            startSavedBoard();
             background.post(scan);
         } catch (RuntimeException error) {
             Toast.makeText(this, "Perekaman gagal: " + error.getMessage(), Toast.LENGTH_LONG).show();
@@ -204,11 +208,10 @@ public final class ScreenService extends Service {
 
     private void calibrate() {
         if (picker != null) return;
-        status.setText("Siapkan posisi awal");
+        status.setText("Tandai ulang sudut papan");
+        picking = true;
         hasSuggestion = false;
         updateGuide();
-        final int generation = ++scanGeneration;
-        background.post(this::closeTracker);
         panel.setVisibility(View.INVISIBLE);
         picker = new CornersView(this, corners -> {
             int[] origin = new int[2];
@@ -226,9 +229,65 @@ public final class ScreenService extends Service {
             panel.setVisibility(View.VISIBLE);
             status.setText("Membaca papan…");
             panel.post(this::keepPanelOutsideBoard);
-            final int chosen = sideMode;
-            background.postDelayed(() -> {
-                if (generation != scanGeneration) return;
+            startBoard(corners);
+        });
+        windows.addView(picker, window(-1, -1, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN));
+    }
+
+    private void startSavedBoard() {
+        String stored = EngineSettings.prefs(this).getString(boardKey(), "");
+        String[] parts = stored.split(",");
+        if (parts.length != 8) return;
+        float[] corners = new float[8];
+        try {
+            for (int i = 0; i < 8; i++) {
+                corners[i] = Float.parseFloat(parts[i]);
+                if (!Float.isFinite(corners[i])) return;
+            }
+        } catch (NumberFormatException ignored) { return; }
+        RectF bounds = new RectF();
+        for (int i = 0; i < 8; i += 2) {
+            float x = corners[i] * width / reader.getWidth();
+            float y = corners[i+1] * height / reader.getHeight();
+            if (i == 0) bounds.set(x, y, x, y);
+            else bounds.union(x, y);
+        }
+        boardBounds = bounds;
+        status.setText("Mencari papan tersimpan…");
+        startBoard(corners);
+    }
+
+    private void saveCorners(float[] corners) {
+        StringBuilder value = new StringBuilder();
+        for (float coordinate : corners) {
+            if (value.length() > 0) value.append(',');
+            value.append(coordinate);
+        }
+        EngineSettings.prefs(this).edit().putString(boardKey(), value.toString()).apply();
+    }
+
+    private void startBoard(float[] corners) {
+        picking = true;
+        final int oldGeneration = scanGeneration;
+        final int chosen = sideMode;
+        background.postDelayed(() -> {
+            if (oldGeneration != scanGeneration) { picking = false; return; }
+            picking = false;
+            readingSince = SystemClock.elapsedRealtime();
+            if (cachedFrame != null) { cachedFrame.recycle(); cachedFrame = null; }
+            if (tracker != null && tracker.hasPosition()) {
+                try {
+                    tracker.reframe(corners);
+                    pendingCorners = corners;
+                } catch (IllegalArgumentException error) {
+                    message(error.getMessage(), scanGeneration);
+                }
+                return;
+            }
+            closeTracker();
+            final int generation = ++scanGeneration;
+            pendingCorners = corners;
                 Stockfish fish = null;
                 try {
                     fish = EngineSettings.open(this);
@@ -258,10 +317,7 @@ public final class ScreenService extends Service {
                     if (fish != null) fish.close();
                     message("Kalibrasi gagal: " + e.getMessage(), generation);
                 }
-            }, 380);
-        });
-        windows.addView(picker, window(-1, -1, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN));
+        }, 380);
     }
 
     private void keepPanelOutsideBoard() {
@@ -282,7 +338,7 @@ public final class ScreenService extends Service {
     private void consume(ImageReader source) {
         Bitmap bitmap = null;
         try (Image frame = source.acquireLatestImage()) {
-            if (frame != null && tracker != null) {
+            if (frame != null && tracker != null && !picking) {
                 Image.Plane plane = frame.getPlanes()[0];
                 int width = frame.getWidth(), height = frame.getHeight();
                 bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
@@ -311,7 +367,7 @@ public final class ScreenService extends Service {
                 message("Gagal membaca layar. Tutup panel lalu aktifkan Layar kembali.", scanGeneration);
             }
         }
-        if (tracker == null) return;
+        if (tracker == null || picking) return;
         if (cachedFrame == null) {
             if (SystemClock.elapsedRealtime() - readingSince > 3500) {
                 closeTracker();
@@ -321,6 +377,10 @@ public final class ScreenService extends Service {
         }
         try {
             tracker.frame(cachedFrame);
+            if (pendingCorners != null && tracker.isSynchronized()) {
+                saveCorners(pendingCorners);
+                pendingCorners = null;
+            }
         } catch (Exception e) {
             closeTracker();
             message("Analisis terhenti: " + e.getMessage(), scanGeneration);

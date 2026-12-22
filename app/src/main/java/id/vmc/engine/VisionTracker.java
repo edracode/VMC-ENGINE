@@ -43,10 +43,21 @@ final class VisionTracker implements AutoCloseable {
         this.assistWhite = assistWhite;
         this.time = time;
         this.listener = listener;
+        reframe(corners);
+    }
+
+    boolean hasPosition() { return model != null; }
+    boolean isSynchronized() { return model != null && !stale && !needsRecommendation; }
+
+    void reframe(float[] corners) {
         float side = 8 * CELL;
         if (!transform.setPolyToPoly(corners, 0, new float[]{0, 0, side, 0, side, side, 0, side}, 0, 4)) {
             throw new IllegalArgumentException("Keempat sudut papan tidak membentuk bidang yang valid.");
         }
+        previousFrame = null;
+        pending = null;
+        lastRecovery = 0;
+        needsRecommendation = true;
     }
 
     void frame(Bitmap bitmap) throws Exception {
@@ -98,7 +109,7 @@ final class VisionTracker implements AutoCloseable {
         if (move == null) {
             pending = null;
             if (mismatch >= 2) {
-                listener.show("Posisi belum cocok. Jika tetap muncul, mulai partai baru dan kalibrasi ulang.");
+                listener.show("Mencocokkan posisi terakhir…");
             } else if (stale || needsRecommendation) {
                 recommend();
             }
@@ -121,7 +132,7 @@ final class VisionTracker implements AutoCloseable {
         first.sort(Comparator.comparingDouble(move -> VisionModel.cost(distances, current.after(move))));
         String best = null;
         float score = VisionModel.cost(distances, current.board), second = Float.MAX_VALUE;
-        for (String move : first.subList(0, Math.min(5, first.size()))) {
+        for (String move : first.subList(0, Math.min(10, first.size()))) {
             Position intermediate = fish.position(append(history, move));
             for (String reply : intermediate.legal) {
                 char[] board = intermediate.after(reply);
@@ -133,6 +144,29 @@ final class VisionTracker implements AutoCloseable {
                     best = move + " " + reply;
                 } else {
                     second = Math.min(second, candidate);
+                }
+            }
+        }
+        if (best == null) {
+            for (String firstMove : first.subList(0, Math.min(4, first.size()))) {
+                Position intermediate = fish.position(append(history, firstMove));
+                List<String> replies = new ArrayList<>(intermediate.legal);
+                replies.sort(Comparator.comparingDouble(move -> VisionModel.cost(distances, intermediate.after(move))));
+                for (String reply : replies.subList(0, Math.min(3, replies.size()))) {
+                    String prefix = firstMove + " " + reply;
+                    Position afterReply = fish.position(append(history, prefix));
+                    for (String move : afterReply.legal) {
+                        char[] board = afterReply.after(move);
+                        if (VisionModel.mismatch(distances, board) != 0) continue;
+                        float candidate = VisionModel.cost(distances, board);
+                        if (candidate < score) {
+                            second = score;
+                            score = candidate;
+                            best = prefix + " " + move;
+                        } else {
+                            second = Math.min(second, candidate);
+                        }
+                    }
                 }
             }
         }
