@@ -336,6 +336,7 @@ public final class ScreenService extends Service {
     }
 
     private void consume(ImageReader source) {
+        if (picking) return;
         Bitmap bitmap = null;
         try (Image frame = source.acquireLatestImage()) {
             if (frame != null && tracker != null && !picking) {
@@ -404,6 +405,7 @@ public final class ScreenService extends Service {
     }
 
     private void closeTracker() {
+        pendingCorners = null;
         if (cachedFrame != null) { cachedFrame.recycle(); cachedFrame = null; }
         if (tracker != null) { Replay.save(this, tracker.moves(), "Layar"); tracker.close(); }
         tracker = null;
