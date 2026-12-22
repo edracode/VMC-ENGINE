@@ -21,6 +21,8 @@ public final class ScreenService extends Service {
     private LinearLayout panel;
     private TextView status;
     private BoardView guide;
+    private boolean showBoard;
+    private boolean hasSuggestion;
     private CornersView picker;
     private VisionTracker tracker;
     private int width, height;
@@ -111,8 +113,8 @@ public final class ScreenService extends Service {
         status = new TextView(this);
         status.setTextColor(0xffffffff);
         status.setText("Ketuk Kalibrasi dari posisi awal");
-        status.setTextSize(14);
-        panel.addView(status, new LinearLayout.LayoutParams(dp(174), -2));
+        status.setTextSize(13);
+        panel.addView(status, new LinearLayout.LayoutParams(dp(172), -2));
         guide = new BoardView(this, square -> {});
         guide.setVisibility(View.GONE);
         guide.setContentDescription("Diagram langkah yang disarankan");
@@ -135,7 +137,8 @@ public final class ScreenService extends Service {
             sideMode = (sideMode + 1) % 3;
             side.setText(new String[]{"Auto", "Putih", "Hitam"}[sideMode]);
             panelTitle.setText("VMC  ·  " + side.getText());
-            guide.setVisibility(View.GONE);
+            hasSuggestion = false;
+            updateGuide();
             status.setText("Ketuk Kalibrasi untuk menerapkan warna.");
             scanGeneration++;
             this.background.post(this::closeTracker);
@@ -145,6 +148,17 @@ public final class ScreenService extends Service {
         styleControl(stop, false);
         actions.addView(setup);
         actions.addView(side);
+        Button boardToggle = new Button(this);
+        boardToggle.setText("Papan");
+        boardToggle.setContentDescription("Tampilkan atau sembunyikan papan mini");
+        styleControl(boardToggle, false);
+        boardToggle.setOnClickListener(view -> {
+            showBoard = !showBoard;
+            boardToggle.setSelected(showBoard);
+            boardToggle.setText(showBoard ? "Tutup" : "Papan");
+            updateGuide();
+        });
+        actions.addView(boardToggle);
         actions.addView(stop);
         panel.addView(actions);
         WindowManager.LayoutParams params = window(-2, -2, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
@@ -191,7 +205,8 @@ public final class ScreenService extends Service {
     private void calibrate() {
         if (picker != null) return;
         status.setText("Siapkan posisi awal");
-        guide.setVisibility(View.GONE);
+        hasSuggestion = false;
+        updateGuide();
         final int generation = ++scanGeneration;
         background.post(this::closeTracker);
         panel.setVisibility(View.INVISIBLE);
@@ -220,7 +235,7 @@ public final class ScreenService extends Service {
                     if (generation != scanGeneration) { fish.close(); return; }
                     readingSince = SystemClock.elapsedRealtime();
                     if (cachedFrame != null) { cachedFrame.recycle(); cachedFrame = null; }
-                    tracker = new VisionTracker(fish, corners, chosen == 2, chosen != 2, chosen == 0, 500, new VisionTracker.Listener() {
+                    tracker = new VisionTracker(fish, corners, chosen == 2, chosen != 2, chosen == 0, EngineSettings.thinkTime(this, true), new VisionTracker.Listener() {
                         @Override public void show(String text) { message(text, generation); }
                         @Override public void calibrated(boolean blackBelow) {
                             main.post(() -> {
@@ -234,7 +249,8 @@ public final class ScreenService extends Service {
                                 if (status == null || picker != null || generation != scanGeneration) return;
                                 status.setText(text);
                                 guide.state(position, -1, recommendation);
-                                guide.setVisibility(View.VISIBLE);
+                                hasSuggestion = true;
+                                updateGuide();
                             });
                         }
                     });
@@ -317,8 +333,14 @@ public final class ScreenService extends Service {
         main.post(() -> {
             if (status == null || picker != null || generation != scanGeneration) return;
             if (!text.contentEquals(status.getText())) status.setText(text);
-            if (guide.getVisibility() == View.VISIBLE) guide.setVisibility(View.INVISIBLE);
+            hasSuggestion = false;
+            updateGuide();
         });
+    }
+
+    private void updateGuide() {
+        int visibility = showBoard && hasSuggestion ? View.VISIBLE : View.GONE;
+        if (guide.getVisibility() != visibility) guide.setVisibility(visibility);
     }
 
     private void closeTracker() {

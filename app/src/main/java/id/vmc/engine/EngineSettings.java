@@ -5,8 +5,17 @@ import android.content.SharedPreferences;
 import java.io.File;
 
 final class EngineSettings {
-    static final int[] TIMES = {500, 2000, 5000, 15000};
-    static final String[] MODES = {"Turbo · 0,5 dtk", "Balanced · 2 dtk", "Precision · 5 dtk", "Maximum · 15 dtk"};
+    static final String[] LEVELS = {"Kilat", "Pengintai", "Taktikus", "Maestro", "Grandmaster"};
+    private static final int[] LIVE_MS = {200, 350, 600, 1000, 1800};
+    private static final int[] ANALYSIS_MS = {300, 650, 1300, 2600, 5200};
+
+    static int level(Context context) {
+        return Math.max(0, Math.min(LEVELS.length - 1, prefs(context).getInt("strength", 2)));
+    }
+
+    static int thinkTime(Context context, boolean live) {
+        return (live ? LIVE_MS : ANALYSIS_MS)[level(context)];
+    }
 
     static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences("vmc", Context.MODE_PRIVATE);

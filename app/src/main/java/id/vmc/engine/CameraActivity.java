@@ -71,7 +71,7 @@ public final class CameraActivity extends Activity implements TextureView.Surfac
                 try {
                     fish = EngineSettings.open(this);
                     tracker = new VisionTracker(fish, corners, getIntent().getBooleanExtra("flipped", false),
-                            getIntent().getBooleanExtra("white", true), 500, value -> main.post(() -> {
+                            getIntent().getBooleanExtra("white", true), EngineSettings.thinkTime(this, true), value -> main.post(() -> {
                                 if (session == generation) status.setText(value);
                             }));
                     main.post(() -> {

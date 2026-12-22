@@ -32,7 +32,6 @@ public final class MainActivity extends Activity {
     private BoardView board;
     private TextView opening, result;
     private EditText input;
-    private Spinner speed, alternatives;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -70,13 +69,10 @@ public final class MainActivity extends Activity {
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setSingleLine(true);
         page.addView(input);
-        LinearLayout settings = row(page);
-        speed = spinner(settings, EngineSettings.MODES, EngineSettings.prefs(this).getInt("speed", 1));
-        alternatives = spinner(settings, new String[]{"1 variasi", "2 variasi", "3 variasi"}, 1);
+        addStrengthSlider(page);
         LinearLayout controls = row(page);
         action(controls, "Analisis", "Analisis posisi dengan Stockfish", this::manual);
         action(controls, "Uji langkah", "Evaluasi kemungkinan blunder", this::shield);
-        action(controls, "Mesin", "Pengaturan Stockfish", this::settings);
         LinearLayout sources = row(page);
         action(sources, "Layar", "Pengenalan papan layar", () -> vision(false));
         action(sources, "Kamera", "Pengenalan papan fisik", () -> vision(true));
@@ -128,14 +124,29 @@ public final class MainActivity extends Activity {
         operations.add(button);
     }
 
-    private Spinner spinner(LinearLayout row, String[] items, int current) {
-        Spinner spinner = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        spinner.setSelection(current);
-        row.addView(spinner, new LinearLayout.LayoutParams(0, -2, 1));
-        return spinner;
+    private void addStrengthSlider(LinearLayout page) {
+        TextView value = label("", 15);
+        value.setPadding(dp(6), dp(12), 0, 0);
+        page.addView(value);
+        SeekBar slider = new SeekBar(this);
+        slider.setMax(EngineSettings.LEVELS.length - 1);
+        slider.setProgress(EngineSettings.level(this));
+        slider.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff7debd6));
+        slider.setThumbTintList(android.content.res.ColorStateList.valueOf(0xff7debd6));
+        slider.setContentDescription("Kekuatan Stockfish");
+        value.setText("Kekuatan · " + EngineSettings.LEVELS[slider.getProgress()]);
+        page.addView(slider, new LinearLayout.LayoutParams(-1, dp(46)));
+        TextView hint = label("Cepat  →  Analisis lebih dalam", 12);
+        hint.setPadding(dp(6), 0, 0, dp(6));
+        page.addView(hint);
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int level, boolean fromUser) {
+                value.setText("Kekuatan · " + EngineSettings.LEVELS[level]);
+                EngineSettings.prefs(MainActivity.this).edit().putInt("strength", level).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
     }
 
     private void square(int square) {
@@ -215,9 +226,8 @@ public final class MainActivity extends Activity {
 
     private void analyze(String target, String history, String trial, boolean validate) {
         if (busy) return;
-        int mode = speed.getSelectedItemPosition();
-        int milliseconds = EngineSettings.TIMES[mode], count = alternatives.getSelectedItemPosition()+1;
-        EngineSettings.prefs(this).edit().putInt("speed", mode).apply();
+        int milliseconds = EngineSettings.thinkTime(this, false);
+        int count = 1;
         lock(true, "Menghitung dengan Stockfish 19…");
         worker.execute(() -> {
             try (Stockfish fish = EngineSettings.open(this)) {
@@ -307,21 +317,6 @@ public final class MainActivity extends Activity {
         busy = state;
         for (View operation : operations) operation.setEnabled(!state);
         result.setText(message);
-    }
-
-    private void settings() {
-        SharedPreferences prefs = EngineSettings.prefs(this);
-        LinearLayout dialog = new LinearLayout(this);
-        dialog.setOrientation(LinearLayout.VERTICAL);
-        int[] hashSizes = {16, 32, 64, 128};
-        Spinner threads = spinner(row(dialog), new String[]{"1 thread", "2 thread", "3 thread", "4 thread"},
-                prefs.getInt("threads", 2)-1);
-        Spinner hash = spinner(row(dialog), new String[]{"16 MB hash", "32 MB hash", "64 MB hash", "128 MB hash"},
-                Math.max(0, Arrays.binarySearch(hashSizes, prefs.getInt("hash", 32))));
-        new AlertDialog.Builder(this).setTitle("Pengaturan mesin").setView(dialog).setNegativeButton("Batal", null)
-                .setPositiveButton("Simpan", (d,b) -> prefs.edit()
-                        .putInt("threads", threads.getSelectedItemPosition()+1)
-                        .putInt("hash", hashSizes[hash.getSelectedItemPosition()]).apply()).show();
     }
 
     private void vision(boolean camera) {
