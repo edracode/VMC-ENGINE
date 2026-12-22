@@ -29,6 +29,9 @@ final class VisionTracker implements AutoCloseable {
     private boolean needsRecommendation;
     private long lastRecovery;
     private float[][] previousFrame;
+    private float[][] verifiedFrame;
+    private float[][] failedFrame;
+    private int attempts;
     private boolean stableFrame;
 
     VisionTracker(Stockfish fish, float[] corners, boolean flipped, boolean assistWhite, int time,
@@ -57,6 +60,8 @@ final class VisionTracker implements AutoCloseable {
         previousFrame = null;
         pending = null;
         lastRecovery = 0;
+        failedFrame = null;
+        attempts = 0;
         needsRecommendation = true;
     }
 
@@ -86,14 +91,21 @@ final class VisionTracker implements AutoCloseable {
             current = opening.isEmpty() ? start : fish.position(opening);
             history = opening;
             model = new VisionModel(detected, current.board);
+            verifiedFrame = detected;
             listener.calibrated(flipped);
             recommend();
             return;
         }
 
-        float[][] distances = model.distances(orient(raw));
+        float[][] detected = orient(raw);
+        float[][] distances = model.distances(detected);
         int mismatch = VisionModel.mismatch(distances, current.board);
-        String move = model.matchDistances(distances, current);
+        boolean unchanged = verifiedFrame != null && VisionModel.changedSquares(verifiedFrame, detected) == 0;
+        String move = unchanged ? null : model.matchDistances(distances, current);
+        if (!unchanged && move == null && verifiedFrame != null) {
+            move = model.matchChanges(verifiedFrame, detected, distances, current);
+        }
+        if (unchanged) mismatch = 0;
         if (mismatch >= 2 || move != null) {
             if (!stale) listener.show("Menyinkronkan papan…");
             stale = true;
@@ -102,14 +114,21 @@ final class VisionTracker implements AutoCloseable {
             pending = null;
             return;
         }
-        if (move == null && mismatch >= 2 && now - lastRecovery >= 750) {
+        if (failedFrame != null && VisionModel.changedSquares(failedFrame, detected) > 0) {
+            attempts = 0;
+            failedFrame = null;
+        }
+        if (move == null && mismatch >= 2 && attempts < 2 && now - lastRecovery >= 750) {
             lastRecovery = now;
+            attempts++;
+            failedFrame = detected;
             move = recover(distances);
         }
         if (move == null) {
             pending = null;
             if (mismatch >= 2) {
-                listener.show("Mencocokkan posisi terakhir…");
+                listener.show(attempts < 2 ? "Mencocokkan posisi terakhir…" :
+                        "Posisi belum terbaca. Pemindaian lanjut saat papan berubah.");
             } else if (stale || needsRecommendation) {
                 recommend();
             }
@@ -123,6 +142,9 @@ final class VisionTracker implements AutoCloseable {
         if (!move.contains(" ") && now - since < 150) return;
         history = append(history, move);
         current = fish.position(history);
+        verifiedFrame = detected;
+        failedFrame = null;
+        attempts = 0;
         pending = null;
         needsRecommendation = true;
     }

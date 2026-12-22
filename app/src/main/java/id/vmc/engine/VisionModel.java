@@ -57,6 +57,43 @@ final class VisionModel {
         return mismatch(distances, position.after(winner)) <= 1 ? winner : null;
     }
 
+    static int changedSquares(float[][] before, float[][] after) {
+        int count = 0;
+        for (int i = 0; i < 64; i++) if (changed(before[i], after[i])) count++;
+        return count;
+    }
+
+    private static boolean changed(float[] before, float[] after) {
+        float difference = 0;
+        for (int i = 0; i < before.length; i++) {
+            float delta = before[i] - after[i];
+            difference += delta * delta;
+        }
+        return difference / before.length >= .021f;
+    }
+
+    String matchChanges(float[][] before, float[][] after, float[][] distances, Position position) {
+        boolean[] changed = new boolean[64];
+        for (int i = 0; i < 64; i++) changed[i] = changed(before[i], after[i]);
+        String winner = null;
+        for (String move : position.legal) {
+            char[] next = position.after(move);
+            boolean matches = true;
+            for (int i = 0; i < 64 && matches; i++) {
+                boolean expected = next[i] != position.board[i];
+                if (expected != changed[i]) matches = false;
+                if (expected && (next[i] == 0
+                        ? distances[i][0] >= distances[i][index(position.board[i])]
+                        : distances[i][index(next[i])] >= distances[i][0])) matches = false;
+            }
+            if (matches) {
+                if (winner != null) return null;
+                winner = move;
+            }
+        }
+        return winner;
+    }
+
     static int mismatch(float[][] distances, char[] board) {
         int count = 0;
         for (int i = 0; i < 64; i++) {
