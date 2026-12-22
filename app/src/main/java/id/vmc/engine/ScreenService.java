@@ -165,6 +165,27 @@ public final class ScreenService extends Service {
         actions.addView(boardToggle);
         actions.addView(stop);
         panel.addView(actions);
+        Button myTurn = new Button(this);
+        myTurn.setText("Giliran saya · cek langkah");
+        styleControl(myTurn, true);
+        LinearLayout.LayoutParams turnSize = new LinearLayout.LayoutParams(-1, dp(40));
+        turnSize.topMargin = dp(4);
+        myTurn.setLayoutParams(turnSize);
+        myTurn.setOnClickListener(view -> {
+            if (picking) return;
+            int generation = scanGeneration;
+            message("Memeriksa giliran…", generation);
+            this.background.post(() -> {
+                if (generation != scanGeneration || picking) return;
+                if (tracker == null) {
+                    message("Papan belum aktif. Ketuk Kalibrasi untuk mulai.", generation);
+                    return;
+                }
+                tracker.requestTurnCheck();
+                consume(reader);
+            });
+        });
+        panel.addView(myTurn);
         WindowManager.LayoutParams params = window(-2, -2, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         panelParams = params;
         panel.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->

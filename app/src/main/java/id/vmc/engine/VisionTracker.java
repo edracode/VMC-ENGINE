@@ -32,6 +32,15 @@ final class VisionTracker implements AutoCloseable {
     private float[][] verifiedFrame;
     private float[][] failedFrame;
     private int attempts;
+    private boolean turnRequested;
+
+    void requestTurnCheck() {
+        turnRequested = true;
+        attempts = 0;
+        failedFrame = null;
+        lastRecovery = 0;
+        needsRecommendation = true;
+    }
     private boolean stableFrame;
 
     VisionTracker(Stockfish fish, float[] corners, boolean flipped, boolean assistWhite, int time,
@@ -106,7 +115,9 @@ final class VisionTracker implements AutoCloseable {
             move = model.matchChanges(verifiedFrame, detected, distances, current);
         }
         if (unchanged) mismatch = 0;
-        if (mismatch >= 2 || move != null) {
+        boolean unresolved = !unchanged && (mismatch >= 2
+                || (verifiedFrame != null && VisionModel.changedSquares(verifiedFrame, detected) >= 2));
+        if (unresolved || move != null) {
             if (!stale) listener.show("Menyinkronkan papan…");
             stale = true;
         }
@@ -118,7 +129,7 @@ final class VisionTracker implements AutoCloseable {
             attempts = 0;
             failedFrame = null;
         }
-        if (move == null && mismatch >= 2 && attempts < 2 && now - lastRecovery >= 750) {
+        if (move == null && unresolved && attempts < 2 && now - lastRecovery >= 750) {
             lastRecovery = now;
             attempts++;
             failedFrame = detected;
@@ -126,9 +137,9 @@ final class VisionTracker implements AutoCloseable {
         }
         if (move == null) {
             pending = null;
-            if (mismatch >= 2) {
-                listener.show(attempts < 2 ? "Mencocokkan posisi terakhir…" :
-                        "Posisi belum terbaca. Pemindaian lanjut saat papan berubah.");
+            if (unresolved) {
+                listener.show(attempts < 2 ? "Memeriksa perubahan papan…" :
+                        "Posisi belum terbaca. Coba saat bidak sudah berhenti bergerak.");
             } else if (stale || needsRecommendation) {
                 recommend();
             }
@@ -257,6 +268,8 @@ final class VisionTracker implements AutoCloseable {
     private void recommend() throws Exception {
         stale = false;
         needsRecommendation = false;
+        boolean requested = turnRequested;
+        turnRequested = false;
         if (current.legal.isEmpty()) {
             listener.show("Partai selesai");
         } else if (current.white == assistWhite) {
@@ -272,7 +285,7 @@ final class VisionTracker implements AutoCloseable {
             if (result.best.length() == 5) instruction += ", promosi ke " + AnalysisText.piece(result.best.charAt(4));
             listener.move(instruction + (line == null ? "" : "\n" + line.value()), current, result.best);
         } else {
-            listener.show("Menunggu langkah lawan");
+            listener.show(requested ? "Giliran belum cocok. Langkah terakhir lawan belum terbaca atau warna bantuan keliru." : "Menunggu langkah lawan");
         }
     }
 
