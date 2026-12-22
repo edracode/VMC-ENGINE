@@ -27,7 +27,18 @@ public final class ScreenService extends Service {
     private boolean active;
     private int sideMode;
     private TextView panelTitle;
-    private long lastFrame;
+    private RectF boardBounds;
+    private WindowManager.LayoutParams panelParams;
+    private Bitmap cachedFrame;
+    private long readingSince;
+    private volatile int scanGeneration;
+    private final Runnable scan = new Runnable() {
+        @Override public void run() {
+            if (reader == null) return;
+            consume(reader);
+            background.postDelayed(this, 240);
+        }
+    };
     private final MediaProjection.Callback projectionCallback = new MediaProjection.Callback() {
         @Override public void onStop() { stopSelf(); }
     };
@@ -62,11 +73,11 @@ public final class ScreenService extends Service {
             projection = getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK, permission);
             projection.registerCallback(projectionCallback, main);
             reader = ImageReader.newInstance(imageWidth, imageHeight, PixelFormat.RGBA_8888, 2);
-            reader.setOnImageAvailableListener(this::consume, background);
             display = projection.createVirtualDisplay("VMC", imageWidth, imageHeight, metrics.densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
             showPanel();
             active = true;
+            background.post(scan);
         } catch (RuntimeException error) {
             Toast.makeText(this, "Perekaman gagal: " + error.getMessage(), Toast.LENGTH_LONG).show();
             stopSelf();
@@ -126,6 +137,7 @@ public final class ScreenService extends Service {
             panelTitle.setText("VMC  ·  " + side.getText());
             guide.setVisibility(View.GONE);
             status.setText("Ketuk Kalibrasi untuk menerapkan warna.");
+            scanGeneration++;
             this.background.post(this::closeTracker);
         });
         styleControl(setup, true);
@@ -136,6 +148,9 @@ public final class ScreenService extends Service {
         actions.addView(stop);
         panel.addView(actions);
         WindowManager.LayoutParams params = window(-2, -2, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        panelParams = params;
+        panel.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                keepPanelOutsideBoard());
         params.x = 12;
         params.y = 85;
         title.setOnTouchListener(new View.OnTouchListener() {
@@ -177,11 +192,16 @@ public final class ScreenService extends Service {
         if (picker != null) return;
         status.setText("Siapkan posisi awal");
         guide.setVisibility(View.GONE);
+        final int generation = ++scanGeneration;
         background.post(this::closeTracker);
         panel.setVisibility(View.INVISIBLE);
         picker = new CornersView(this, corners -> {
             int[] origin = new int[2];
             picker.getLocationOnScreen(origin);
+            RectF bounds = new RectF(corners[0] + origin[0], corners[1] + origin[1],
+                    corners[0] + origin[0], corners[1] + origin[1]);
+            for (int i = 2; i < 8; i += 2) bounds.union(corners[i] + origin[0], corners[i+1] + origin[1]);
+            boardBounds = bounds;
             for (int i = 0; i < 8; i += 2) {
                 corners[i] = (corners[i] + origin[0]) * reader.getWidth() / width;
                 corners[i+1] = (corners[i+1] + origin[1]) * reader.getHeight() / height;
@@ -190,23 +210,28 @@ public final class ScreenService extends Service {
             picker = null;
             panel.setVisibility(View.VISIBLE);
             status.setText("Membaca papan…");
+            panel.post(this::keepPanelOutsideBoard);
             final int chosen = sideMode;
             background.postDelayed(() -> {
+                if (generation != scanGeneration) return;
                 Stockfish fish = null;
                 try {
                     fish = EngineSettings.open(this);
+                    if (generation != scanGeneration) { fish.close(); return; }
+                    readingSince = SystemClock.elapsedRealtime();
+                    if (cachedFrame != null) { cachedFrame.recycle(); cachedFrame = null; }
                     tracker = new VisionTracker(fish, corners, chosen == 2, chosen != 2, chosen == 0, 500, new VisionTracker.Listener() {
-                        @Override public void show(String text) { message(text); }
+                        @Override public void show(String text) { message(text, generation); }
                         @Override public void calibrated(boolean blackBelow) {
                             main.post(() -> {
-                                if (status == null || picker != null) return;
+                                if (status == null || picker != null || generation != scanGeneration) return;
                                 guide.setFlipped(blackBelow);
                                 panelTitle.setText("VMC  ·  " + (blackBelow ? "ANDA HITAM" : "ANDA PUTIH"));
                             });
                         }
                         @Override public void move(String text, Position position, String recommendation) {
                             main.post(() -> {
-                                if (status == null || picker != null) return;
+                                if (status == null || picker != null || generation != scanGeneration) return;
                                 status.setText(text);
                                 guide.state(position, -1, recommendation);
                                 guide.setVisibility(View.VISIBLE);
@@ -215,7 +240,7 @@ public final class ScreenService extends Service {
                     });
                 } catch (Exception e) {
                     if (fish != null) fish.close();
-                    message("Kalibrasi gagal: " + e.getMessage());
+                    message("Kalibrasi gagal: " + e.getMessage(), generation);
                 }
             }, 380);
         });
@@ -223,54 +248,81 @@ public final class ScreenService extends Service {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN));
     }
 
+    private void keepPanelOutsideBoard() {
+        if (boardBounds == null || !panel.isAttachedToWindow() || panel.getWidth() == 0) return;
+        int[] origin = new int[2];
+        panel.getLocationOnScreen(origin);
+        int w = panel.getWidth(), h = panel.getHeight(), gap = dp(8);
+        if (!RectF.intersects(boardBounds, new RectF(origin[0], origin[1], origin[0]+w, origin[1]+h))) return;
+        int above = Math.round(boardBounds.top) - h - gap;
+        int below = Math.round(boardBounds.bottom) + gap;
+        int offset = origin[1] - panelParams.y;
+        int target = above >= offset ? above : below;
+        if (target + h > height - dp(24) || target - offset == panelParams.y) return;
+        panelParams.y = target - offset;
+        windows.updateViewLayout(panel, panelParams);
+    }
+
     private void consume(ImageReader source) {
         Bitmap bitmap = null;
         try (Image frame = source.acquireLatestImage()) {
-            long now = SystemClock.elapsedRealtime();
-            if (frame == null || tracker == null || now - lastFrame < 240) return;
-            lastFrame = now;
-            Image.Plane plane = frame.getPlanes()[0];
-            int width = frame.getWidth(), height = frame.getHeight();
-            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            java.nio.ByteBuffer sourcePixels = plane.getBuffer();
-            if (plane.getRowStride() == width * 4) {
-                bitmap.copyPixelsFromBuffer(sourcePixels);
-            } else {
-                java.nio.ByteBuffer packed = java.nio.ByteBuffer.allocate(width * height * 4);
-                for (int y = 0; y < height; y++) {
-                    int begin = y * plane.getRowStride();
-                    sourcePixels.limit(begin + width * 4);
-                    sourcePixels.position(begin);
-                    packed.put(sourcePixels);
+            if (frame != null && tracker != null) {
+                Image.Plane plane = frame.getPlanes()[0];
+                int width = frame.getWidth(), height = frame.getHeight();
+                bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                java.nio.ByteBuffer sourcePixels = plane.getBuffer();
+                if (plane.getRowStride() == width * 4) {
+                    bitmap.copyPixelsFromBuffer(sourcePixels);
+                } else {
+                    java.nio.ByteBuffer packed = java.nio.ByteBuffer.allocate(width * height * 4);
+                    for (int y = 0; y < height; y++) {
+                        int begin = y * plane.getRowStride();
+                        sourcePixels.limit(begin + width * 4);
+                        sourcePixels.position(begin);
+                        packed.put(sourcePixels);
+                    }
+                    packed.rewind();
+                    bitmap.copyPixelsFromBuffer(packed);
                 }
-                packed.rewind();
-                bitmap.copyPixelsFromBuffer(packed);
+                if (cachedFrame != null) cachedFrame.recycle();
+                cachedFrame = bitmap;
+                bitmap = null;
             }
         } catch (RuntimeException failure) {
             if (bitmap != null) bitmap.recycle();
+            if (tracker != null) {
+                closeTracker();
+                message("Gagal membaca layar. Tutup panel lalu aktifkan Layar kembali.", scanGeneration);
+            }
+        }
+        if (tracker == null) return;
+        if (cachedFrame == null) {
+            if (SystemClock.elapsedRealtime() - readingSince > 3500) {
+                closeTracker();
+                message("Belum ada gambar layar. Ketuk Kalibrasi untuk mencoba lagi.", scanGeneration);
+            }
             return;
         }
         try {
-            tracker.frame(bitmap);
+            tracker.frame(cachedFrame);
         } catch (Exception e) {
             closeTracker();
-            message("Analisis terhenti: " + e.getMessage());
-        } finally {
-            bitmap.recycle();
+            message("Analisis terhenti: " + e.getMessage(), scanGeneration);
         }
     }
 
     private int dp(int value) { return Math.round(getResources().getDisplayMetrics().density * value); }
 
-    private void message(String text) {
+    private void message(String text, int generation) {
         main.post(() -> {
-            if (status == null || picker != null) return;
-            status.setText(text);
-            guide.setVisibility(View.GONE);
+            if (status == null || picker != null || generation != scanGeneration) return;
+            if (!text.contentEquals(status.getText())) status.setText(text);
+            if (guide.getVisibility() == View.VISIBLE) guide.setVisibility(View.INVISIBLE);
         });
     }
 
     private void closeTracker() {
+        if (cachedFrame != null) { cachedFrame.recycle(); cachedFrame = null; }
         if (tracker != null) { Replay.save(this, tracker.moves(), "Layar"); tracker.close(); }
         tracker = null;
     }

@@ -83,11 +83,14 @@ final class VisionTracker implements AutoCloseable {
         float[][] distances = model.distances(orient(raw));
         int mismatch = VisionModel.mismatch(distances, current.board);
         String move = model.matchDistances(distances, current);
-        if (!stableFrame || mismatch >= 2 || move != null) {
+        if (mismatch >= 2 || move != null) {
             if (!stale) listener.show("Menyinkronkan papan…");
             stale = true;
         }
-        if (!stableFrame) return;
+        if (!stableFrame) {
+            pending = null;
+            return;
+        }
         if (move == null && mismatch >= 2 && now - lastRecovery >= 750) {
             lastRecovery = now;
             move = recover(distances);
@@ -168,20 +171,27 @@ final class VisionTracker implements AutoCloseable {
         return mask > 30 ? light / mask : Float.NaN;
     }
 
-    private static boolean matches(float[][] frame, char[] board) {
+    private static boolean matches(boolean[] occupied, char[] board) {
         for (int i = 0; i < 64; i++) {
-            float mask = 0;
-            for (int j = 0; j < frame[i].length; j += 2) mask += frame[i][j];
-            if ((mask >= 4) != (board[i] != 0)) return false;
+            if (occupied[i] != (board[i] != 0)) return false;
         }
         return true;
     }
 
     private static String opening(float[][] frame, Position start) {
-        if (matches(frame, start.board)) return "";
+        float[] weights = new float[64];
+        for (int i = 0; i < 64; i++) {
+            for (int j = 0; j < frame[i].length; j += 2) weights[i] += frame[i][j];
+        }
+        float[] ranked = weights.clone();
+        Arrays.sort(ranked);
+        if (ranked[32] - ranked[31] < .6f || ranked[32] < 1.5f) return null;
+        boolean[] occupied = new boolean[64];
+        for (int i = 0; i < 64; i++) occupied[i] = weights[i] >= ranked[32];
+        if (matches(occupied, start.board)) return "";
         String found = null;
         for (String move : start.legal) {
-            if (!matches(frame, start.after(move))) continue;
+            if (!matches(occupied, start.after(move))) continue;
             if (found != null) return null;
             found = move;
         }
