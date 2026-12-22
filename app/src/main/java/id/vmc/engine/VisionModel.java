@@ -128,6 +128,32 @@ final class VisionModel {
         return sum;
     }
 
+    String recoverSingleMove(float[][] before, float[][] after, float[][] distances, Position position) {
+        if (before == null) return null;
+        int errors = mismatch(distances, position.board);
+        String best = null;
+        float score = Float.MAX_VALUE, runnerUp = Float.MAX_VALUE;
+        for (String move : position.legal) {
+            int from = Position.square(move.substring(0, 2)), to = Position.square(move.substring(2));
+            if (mass(before[from]) - mass(after[from]) < 2.8f || mass(after[from]) > 2.6f
+                    || !changed(before[to], after[to])) continue;
+            char[] board = position.after(move);
+            int remaining = mismatch(distances, board);
+            if (remaining > 2 || errors - remaining < 2
+                    || cost(distances, position.board) - cost(distances, board) < .024f) continue;
+            if (distances[to][index(board[to])] >= distances[to][0]) continue;
+            float candidate = cost(distances, board);
+            if (candidate < score) {
+                runnerUp = score;
+                score = candidate;
+                best = move;
+            } else {
+                runnerUp = Math.min(runnerUp, candidate);
+            }
+        }
+        return runnerUp - score >= .012f ? best : null;
+    }
+
     static int mismatch(float[][] distances, char[] board) {
         int count = 0;
         for (int i = 0; i < 64; i++) {

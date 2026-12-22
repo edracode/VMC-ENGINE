@@ -134,13 +134,14 @@ final class VisionTracker implements AutoCloseable {
             lastRecovery = now;
             attempts++;
             failedFrame = detected;
-            move = recover(distances);
+            move = model.recoverSingleMove(verifiedFrame, detected, distances, current);
+            if (move == null) move = recover(distances);
         }
         if (move == null) {
             pending = null;
             if (unresolved) {
                 listener.show(attempts < 2 ? "Memeriksa perubahan papan…" :
-                        "Posisi belum terbaca. Coba saat bidak sudah berhenti bergerak.");
+                        "Posisi belum cocok dengan riwayat langkah. Coba cek ulang giliran.");
             } else if (stale || needsRecommendation) {
                 recommend();
             }
