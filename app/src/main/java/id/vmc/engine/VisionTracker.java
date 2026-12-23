@@ -83,22 +83,25 @@ final class VisionTracker implements AutoCloseable {
             if (!stableFrame) return;
             if (automatic) {
                 float difference = brightness(raw, 48) - brightness(raw, 0);
-                if (!Float.isFinite(difference) || Math.abs(difference) < .12f) {
+                if (!Float.isFinite(difference) || Math.abs(difference) < .075f) {
                     listener.show("Warna belum terbaca. Pilih Putih atau Hitam pada panel.");
                     return;
                 }
                 flipped = difference < 0;
                 assistWhite = !flipped;
             }
-            Position start = fish.position("");
             float[][] detected = orient(raw);
+            if (failedFrame != null && VisionModel.changedSquares(failedFrame, detected) == 0) return;
+            Position start = fish.position("");
             String opening = opening(detected, start);
             if (opening == null) {
-                listener.show("Kalibrasi dari posisi awal atau setelah satu langkah Putih.");
+                failedFrame = detected;
+                listener.show("Pembukaan belum terbaca. Pastikan empat sudut tepat pada tepi petak.");
                 return;
             }
             current = opening.isEmpty() ? start : fish.position(opening);
             history = opening;
+            failedFrame = null;
             model = new VisionModel(detected, current.board);
             verifiedFrame = detected;
             listener.calibrated(flipped);
@@ -232,12 +235,12 @@ final class VisionTracker implements AutoCloseable {
         float mask = 0, light = 0;
         for (int i = edge; i < edge + 16; i++) {
             for (int j = 0; j < frame[i].length; j += 2) {
-                if (frame[i][j] < .55f) continue;
+                if (frame[i][j] < .40f) continue;
                 mask += frame[i][j];
                 light += frame[i][j+1];
             }
         }
-        return mask > 30 ? light / mask : Float.NaN;
+        return mask > 12 ? light / mask : Float.NaN;
     }
 
     private static boolean matches(boolean[] occupied, char[] board) {
@@ -247,7 +250,7 @@ final class VisionTracker implements AutoCloseable {
         return true;
     }
 
-    private static String opening(float[][] frame, Position start) {
+    private String opening(float[][] frame, Position start) throws Exception {
         float[] weights = new float[64];
         for (int i = 0; i < 64; i++) {
             for (int j = 0; j < frame[i].length; j += 2) weights[i] += frame[i][j];
@@ -258,13 +261,32 @@ final class VisionTracker implements AutoCloseable {
         boolean[] occupied = new boolean[64];
         for (int i = 0; i < 64; i++) occupied[i] = weights[i] >= ranked[32];
         if (matches(occupied, start.board)) return "";
-        String found = null;
-        for (String move : start.legal) {
-            if (!matches(occupied, start.after(move))) continue;
-            if (found != null) return null;
-            found = move;
+        for (int depth = 1; depth <= 3; depth++) {
+            if (occupancyDifference(occupied, start.board) > 2 * depth) continue;
+            Map<String, String> matches = new LinkedHashMap<>();
+            openingCandidates(occupied, start, "", depth, matches);
+            if (matches.size() == 1) return matches.values().iterator().next();
+            if (matches.size() > 1) return null;
         }
-        return found;
+        return null;
+    }
+
+    private void openingCandidates(boolean[] occupied, Position position, String prefix, int depth,
+                                   Map<String, String> matches) throws Exception {
+        for (String move : position.legal) {
+            char[] board = position.after(move);
+            if (occupancyDifference(occupied, board) > 2 * (depth - 1)) continue;
+            String line = append(prefix, move);
+            if (depth == 1) matches.putIfAbsent(new String(board), line);
+            else openingCandidates(occupied, fish.position(line), line, depth - 1, matches);
+            if (matches.size() > 1) return;
+        }
+    }
+
+    private static int occupancyDifference(boolean[] occupied, char[] board) {
+        int count = 0;
+        for (int i = 0; i < 64; i++) if (occupied[i] != (board[i] != 0)) count++;
+        return count;
     }
 
     private void recommend() throws Exception {
